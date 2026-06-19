@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS flashcards (
   front TEXT NOT NULL,
   back TEXT NOT NULL,
   source_chunk_ids TEXT NOT NULL,
+  source_title TEXT NOT NULL DEFAULT '',
   ccna_domain TEXT NOT NULL,
   difficulty TEXT NOT NULL DEFAULT 'medium',
   confidence_score REAL NOT NULL,
@@ -85,9 +86,28 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   correct_answer TEXT NOT NULL,
   explanation TEXT NOT NULL,
   source_chunk_ids TEXT NOT NULL,
+  source_title TEXT NOT NULL DEFAULT '',
   ccna_domain TEXT NOT NULL,
   difficulty TEXT NOT NULL DEFAULT 'medium',
   confidence_score REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS flashcard_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  flashcard_id INTEGER NOT NULL REFERENCES flashcards(id) ON DELETE CASCADE,
+  remembered INTEGER NOT NULL CHECK (remembered IN (0, 1)),
+  ccna_domain TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS quiz_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  quiz_id INTEGER REFERENCES quizzes(id) ON DELETE SET NULL,
+  quiz_question_id INTEGER NOT NULL REFERENCES quiz_questions(id) ON DELETE CASCADE,
+  selected_answer TEXT NOT NULL,
+  is_correct INTEGER NOT NULL CHECK (is_correct IN (0, 1)),
+  ccna_domain TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -154,6 +174,22 @@ def connect(db_path: Path) -> sqlite3.Connection:
 def init_db(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        ensure_columns(conn)
+
+
+def ensure_columns(conn: sqlite3.Connection) -> None:
+    table_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(flashcards)").fetchall()
+    }
+    if "source_title" not in table_columns:
+        conn.execute("ALTER TABLE flashcards ADD COLUMN source_title TEXT NOT NULL DEFAULT ''")
+    table_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(quiz_questions)").fetchall()
+    }
+    if "source_title" not in table_columns:
+        conn.execute("ALTER TABLE quiz_questions ADD COLUMN source_title TEXT NOT NULL DEFAULT ''")
 
 
 def insert_source(
@@ -244,4 +280,3 @@ def dump_json(value: Any) -> str:
 
 def load_json(value: str) -> Any:
     return json.loads(value)
-

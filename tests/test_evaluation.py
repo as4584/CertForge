@@ -2,7 +2,7 @@ from pathlib import Path
 
 from certforge.app import db
 from certforge.app.models import Answer, RetrievedChunk, VerificationResult
-from certforge.evaluation import EvalItem, evaluate_answer, load_eval_dataset, run_eval_item
+from certforge.evaluation import EvalItem, evaluate_answer, evaluate_study_material_generation, load_eval_dataset, run_eval_item
 from certforge.generation.chat import INSUFFICIENT
 from certforge.ingest.chunker import chunk_text
 from certforge.retrieval.vector import index_vectors
@@ -153,3 +153,18 @@ def test_domain_mismatch_failure():
 
     assert not result.passed
     assert any("did not match expected" in failure for failure in result.failures)
+
+
+def test_generated_study_material_eval_pass(tmp_path: Path):
+    conn = seed_sample(tmp_path)
+
+    failures = evaluate_study_material_generation(
+        conn,
+        topic="VLANs",
+        vector_backend="sqlite",
+        qdrant_url="http://localhost:6333",
+        qdrant_collection="unused",
+        embedding_model="unused",
+    )
+
+    assert failures == []

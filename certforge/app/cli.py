@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -11,7 +12,14 @@ from certforge.ingest.chunker import chunk_text
 from certforge.ingest.pdf import extract_pdf
 from certforge.ingest.text import extract_text_file
 from certforge.ingest.web import extract_web
-from certforge.evaluation import load_eval_dataset, run_eval_item, score_results
+from certforge.evaluation import (
+    evaluate_study_material_generation,
+    load_eval_dataset,
+    run_eval_item,
+    score_results,
+)
+from certforge.generation.flashcards import generate_flashcards
+from certforge.generation.quizzes import generate_quiz_questions
 from certforge.retrieval.hybrid import configured_hybrid_search
 from certforge.retrieval.vector import index_vectors
 from certforge.truth.source_quality import validate_trust_tier
@@ -179,17 +187,60 @@ def ask(query: str, show_chunks: bool = typer.Option(False, "--show-chunks")) ->
 
 
 @app.command("list-sources")
-def list_sources() -> None:
+def list_sources(trust_tier: Optional[int] = typer.Option(None, "--trust-tier")) -> None:
     with _conn() as conn:
-        for row in conn.execute("SELECT id, title, source_type, trust_tier, created_at FROM sources ORDER BY id"):
+        where = "WHERE trust_tier = ?" if trust_tier else ""
+        params = (trust_tier,) if trust_tier else ()
+        for row in conn.execute(
+            f"SELECT id, title, source_type, trust_tier, created_at FROM sources {where} ORDER BY trust_tier, id",
+            params,
+        ):
             typer.echo(f"{row['id']}: tier {row['trust_tier']} {row['source_type']} - {row['title']}")
 
 
 @app.command("list-documents")
 def list_documents() -> None:
     with _conn() as conn:
-        for row in conn.execute("SELECT id, title, path, created_at FROM documents ORDER BY id"):
-            typer.echo(f"{row['id']}: {row['title']} ({row['path'] or 'stored text'})")
+        for row in conn.execute(
+            """
+            SELECT documents.id, documents.title, documents.path, sources.title AS source_title, sources.trust_tier
+            FROM documents
+            JOIN sources ON sources.id = documents.source_id
+            ORDER BY documents.id
+            """
+        ):
+            typer.echo(
+                f"{row['id']}: {row['title']} source={row['source_title']} "
+                f"tier={row['trust_tier']} ({row['path'] or 'stored text'})"
+            )
+
+
+@app.command("list-chunks")
+def list_chunks(domain: Optional[str] = typer.Option(None, "--domain")) -> None:
+    with _conn() as conn:
+        params: tuple[str, ...] = ()
+        where = ""
+        if domain:
+            where = "WHERE chunks.ccna_domain = ?"
+            params = (domain,)
+        rows = conn.execute(
+            f"""
+            SELECT chunks.id, chunks.ccna_domain, chunks.page_number, chunks.section_title,
+                   sources.title AS source_title, sources.trust_tier, documents.title AS document_title
+            FROM chunks
+            JOIN sources ON sources.id = chunks.source_id
+            JOIN documents ON documents.id = chunks.document_id
+            {where}
+            ORDER BY chunks.id
+            """,
+            params,
+        )
+        for row in rows:
+            typer.echo(
+                f"{row['id']}: domain={row['ccna_domain']} source={row['source_title']} "
+                f"tier={row['trust_tier']} document={row['document_title']} "
+                f"page={row['page_number'] or '-'} section={row['section_title'] or '-'}"
+            )
 
 
 @app.command("show-chunk")
@@ -199,7 +250,10 @@ def show_chunk(chunk_id: int) -> None:
         if not rows:
             raise typer.BadParameter(f"No chunk found with id {chunk_id}")
         row = rows[0]
-        typer.echo(f"{row['source_title']} / {row['document_title']} / {row['ccna_domain']}")
+        typer.echo(
+            f"{row['source_title']} / tier {row['source_tier']} / {row['document_title']} / "
+            f"page {row['page_number'] or '-'} / section {row['section_title'] or '-'} / {row['ccna_domain']}"
+        )
         typer.echo(row["text"])
 
 
@@ -226,28 +280,173 @@ def verify_answer(answer: str, query: str) -> None:
 def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = typer.Option(10, "--count")) -> None:
     settings = get_settings()
     with _conn() as conn:
-        from certforge.generation.flashcards import make_flashcard_from_chunk
-
-        for chunk in configured_hybrid_search(
+        chunks = configured_hybrid_search(
             conn,
             topic,
-            limit=count,
+            limit=max(count, 8),
             vector_backend=settings.vector_backend,
             qdrant_url=settings.qdrant_url,
             qdrant_collection=settings.qdrant_collection,
             embedding_model=settings.embedding_model,
-        ):
-            try:
-                card = make_flashcard_from_chunk(topic, chunk)
-            except ValueError:
-                continue
-            typer.echo(f"Q: {card.front}\nA: {card.back}\nSources: {card.source_chunk_ids}\n")
+        )
+        cards = generate_flashcards(topic, chunks, count=count)
+        for card in cards:
+            conn.execute(
+                """
+                INSERT INTO flashcards(front, back, source_chunk_ids, source_title, ccna_domain, difficulty, confidence_score)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    card.front,
+                    card.back,
+                    db.dump_json(card.source_chunk_ids),
+                    card.source_title,
+                    card.ccna_domain,
+                    card.difficulty,
+                    card.confidence_score,
+                ),
+            )
+            typer.echo(f"Q: {card.front}\nA: {card.back}\nSource: {card.source_title} chunks {card.source_chunk_ids}\n")
+        typer.echo(f"Stored {len(cards)} flashcards.")
 
 
 @app.command("make-quiz")
 def make_quiz(topic: str = typer.Option(..., "--topic"), count: int = typer.Option(10, "--count")) -> None:
-    typer.echo("Quiz generation validation is scaffolded; full grounded distractor generation is next milestone.")
-    typer.echo(f"Requested topic={topic}, count={count}")
+    settings = get_settings()
+    with _conn() as conn:
+        chunks = configured_hybrid_search(
+            conn,
+            topic,
+            limit=max(count, 8),
+            vector_backend=settings.vector_backend,
+            qdrant_url=settings.qdrant_url,
+            qdrant_collection=settings.qdrant_collection,
+            embedding_model=settings.embedding_model,
+        )
+        questions = generate_quiz_questions(topic, chunks, count=count)
+        cur = conn.execute("INSERT INTO quizzes(topic) VALUES (?)", (topic,))
+        quiz_id = int(cur.lastrowid)
+        for question in questions:
+            conn.execute(
+                """
+                INSERT INTO quiz_questions(
+                  quiz_id, question, question_type, choices, correct_answer, explanation,
+                  source_chunk_ids, source_title, ccna_domain, difficulty, confidence_score
+                )
+                VALUES (?, ?, 'multiple_choice', ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    quiz_id,
+                    question.question,
+                    db.dump_json(question.choices),
+                    question.correct_answer,
+                    question.explanation,
+                    db.dump_json(question.source_chunk_ids),
+                    question.source_title,
+                    question.ccna_domain,
+                    question.difficulty,
+                    question.confidence_score,
+                ),
+            )
+            typer.echo(f"Q: {question.question}\nChoices: {', '.join(question.choices or [])}\nAnswer: {question.correct_answer}\n")
+        typer.echo(f"Stored quiz {quiz_id} with {len(questions)} questions.")
+
+
+@app.command("review-flashcards")
+def review_flashcards(
+    limit: int = typer.Option(10, "--limit"),
+    answers: Optional[str] = typer.Option(None, "--answers", help="Comma-separated y/n values for noninteractive review."),
+) -> None:
+    supplied = [item.strip().lower() for item in answers.split(",")] if answers else []
+    with _conn() as conn:
+        rows = list(conn.execute("SELECT * FROM flashcards ORDER BY id LIMIT ?", (limit,)))
+        for index, row in enumerate(rows):
+            typer.echo(f"Card {row['id']} [{row['ccna_domain']}]\nQ: {row['front']}\nA: {row['back']}")
+            response = supplied[index] if index < len(supplied) else typer.prompt("Remembered? y/n", default="y")
+            remembered = 1 if response in {"y", "yes", "1", "true"} else 0
+            conn.execute(
+                "INSERT INTO flashcard_reviews(flashcard_id, remembered, ccna_domain) VALUES (?, ?, ?)",
+                (row["id"], remembered, row["ccna_domain"]),
+            )
+        typer.echo(f"Reviewed {len(rows)} flashcards.")
+
+
+@app.command("take-quiz")
+def take_quiz(
+    quiz_id: Optional[int] = typer.Option(None, "--quiz-id"),
+    answers: Optional[str] = typer.Option(None, "--answers", help="Pipe-separated selected answers for noninteractive quiz taking."),
+) -> None:
+    supplied = [item.strip() for item in answers.split("|")] if answers else []
+    with _conn() as conn:
+        if quiz_id is None:
+            row = conn.execute("SELECT id FROM quizzes ORDER BY id DESC LIMIT 1").fetchone()
+            if row is None:
+                typer.echo("No quizzes available.")
+                raise typer.Exit(1)
+            quiz_id = int(row["id"])
+        rows = list(conn.execute("SELECT * FROM quiz_questions WHERE quiz_id = ? ORDER BY id", (quiz_id,)))
+        correct = 0
+        for index, row in enumerate(rows):
+            choices = db.load_json(row["choices"]) if row["choices"] else []
+            typer.echo(f"Question {row['id']} [{row['ccna_domain']}]\n{row['question']}")
+            for choice_index, choice in enumerate(choices, start=1):
+                typer.echo(f"  {choice_index}. {choice}")
+            selected = supplied[index] if index < len(supplied) else typer.prompt("Answer")
+            if selected.isdigit() and 1 <= int(selected) <= len(choices):
+                selected = choices[int(selected) - 1]
+            is_correct = selected == row["correct_answer"]
+            correct += 1 if is_correct else 0
+            conn.execute(
+                """
+                INSERT INTO quiz_attempts(quiz_id, quiz_question_id, selected_answer, is_correct, ccna_domain)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (quiz_id, row["id"], selected, 1 if is_correct else 0, row["ccna_domain"]),
+            )
+            typer.echo("Correct." if is_correct else f"Incorrect. Correct answer: {row['correct_answer']}")
+            typer.echo(row["explanation"])
+        typer.echo(f"Score: {correct}/{len(rows)}")
+
+
+@app.command("study-report")
+def study_report() -> None:
+    with _conn() as conn:
+        def count(table: str) -> int:
+            return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+        typer.echo("CertForge Study Report")
+        typer.echo(f"Sources: {count('sources')}")
+        typer.echo(f"Documents: {count('documents')}")
+        typer.echo(f"Chunks: {count('chunks')}")
+        typer.echo("\nChunks by domain:")
+        for row in conn.execute("SELECT ccna_domain, COUNT(*) AS count FROM chunks GROUP BY ccna_domain ORDER BY ccna_domain"):
+            typer.echo(f"- {row['ccna_domain']}: {row['count']}")
+        typer.echo("\nFlashcards by domain:")
+        for row in conn.execute("SELECT ccna_domain, COUNT(*) AS count FROM flashcards GROUP BY ccna_domain ORDER BY ccna_domain"):
+            typer.echo(f"- {row['ccna_domain']}: {row['count']}")
+        typer.echo("\nQuiz questions by domain:")
+        for row in conn.execute("SELECT ccna_domain, COUNT(*) AS count FROM quiz_questions GROUP BY ccna_domain ORDER BY ccna_domain"):
+            typer.echo(f"- {row['ccna_domain']}: {row['count']}")
+        typer.echo("\nRecent quiz/review performance:")
+        quiz = conn.execute("SELECT COUNT(*) AS total, SUM(is_correct) AS correct FROM quiz_attempts").fetchone()
+        reviews = conn.execute("SELECT COUNT(*) AS total, SUM(remembered) AS remembered FROM flashcard_reviews").fetchone()
+        typer.echo(f"- Quiz: {quiz['correct'] or 0}/{quiz['total'] or 0} correct")
+        typer.echo(f"- Flashcards: {reviews['remembered'] or 0}/{reviews['total'] or 0} remembered")
+        typer.echo("\nWeak domains:")
+        for row in conn.execute(
+            """
+            SELECT ccna_domain, SUM(miss) AS misses FROM (
+              SELECT ccna_domain, CASE WHEN is_correct = 0 THEN 1 ELSE 0 END AS miss FROM quiz_attempts
+              UNION ALL
+              SELECT ccna_domain, CASE WHEN remembered = 0 THEN 1 ELSE 0 END AS miss FROM flashcard_reviews
+            )
+            GROUP BY ccna_domain HAVING misses > 0 ORDER BY misses DESC
+            """
+        ):
+            typer.echo(f"- {row['ccna_domain']}: {row['misses']} misses")
+        typer.echo("\nSource trust distribution:")
+        for row in conn.execute("SELECT trust_tier, COUNT(*) AS count FROM sources GROUP BY trust_tier ORDER BY trust_tier"):
+            typer.echo(f"- Tier {row['trust_tier']}: {row['count']}")
 
 
 @app.command("eval")
@@ -273,10 +472,24 @@ def eval_command(path: Path) -> None:
                 typer.echo(f"  citations={'; '.join(result.answer.citations)}")
             if result.failures:
                 typer.echo(f"  failures={'; '.join(result.failures)}")
+        generation_failures = evaluate_study_material_generation(
+            conn,
+            topic="VLANs",
+            vector_backend=settings.vector_backend,
+            qdrant_url=settings.qdrant_url,
+            qdrant_collection=settings.qdrant_collection,
+            embedding_model=settings.embedding_model,
+        )
+        if generation_failures:
+            typer.echo("\nFAIL generated study material checks")
+            for failure in generation_failures:
+                typer.echo(f"  - {failure}")
+        else:
+            typer.echo("\nPASS generated study material checks")
 
     score = score_results(results)
     typer.echo(f"\nOverall score: {sum(1 for result in results if result.passed)}/{len(results)} ({score:.0%})")
-    if any(not result.passed for result in results):
+    if any(not result.passed for result in results) or generation_failures:
         raise typer.Exit(1)
 
 

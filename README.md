@@ -117,12 +117,67 @@ certforge ask "What does DHCP provide to hosts?" --show-chunks
 
 `--show-chunks` prints retrieved chunks, citations, confidence, and claim verification results.
 
+## Generate Flashcards
+
+Linux/macOS and Windows PowerShell:
+
+```bash
+certforge make-flashcards --topic "VLANs" --count 20
+```
+
+Cards are generated only from retrieved chunks and stored in SQLite with source chunk IDs, source title, CCNA domain, difficulty, and confidence.
+
+## Make Quizzes
+
+Linux/macOS and Windows PowerShell:
+
+```bash
+certforge make-quiz --topic "VLANs" --count 10
+```
+
+The first quiz format is multiple choice. Questions are grounded in retrieved chunks and stored with choices, correct answer, explanation, source title, chunk IDs, CCNA domain, difficulty, and confidence.
+
+## Review And Practice
+
+Interactive flashcard review:
+
+```bash
+certforge review-flashcards
+```
+
+Noninteractive flashcard review for tests or scripted practice:
+
+```bash
+certforge review-flashcards --limit 5 --answers y,n,y,y,n
+```
+
+Interactive quiz:
+
+```bash
+certforge take-quiz
+```
+
+Noninteractive quiz:
+
+```bash
+certforge take-quiz --answers "1|2|1"
+```
+
+## Study Report
+
+```bash
+certforge study-report
+```
+
+The report shows source/document/chunk counts, chunks/cards/questions by CCNA domain, recent quiz and flashcard performance, weak domains, and source trust distribution.
+
 ## Search and Inspect
 
 ```bash
 certforge search "VLAN trunk"
-certforge list-sources
+certforge list-sources --trust-tier 2
 certforge list-documents
+certforge list-chunks --domain "Network Access"
 certforge show-chunk 1
 certforge verify-answer "An access port carries one VLAN." "access port VLAN"
 ```
@@ -151,6 +206,7 @@ The eval harness checks:
 - retrieved chunks contain expected source keywords
 - unsupported claims are flagged
 - the best-effort CCNA domain matches the expected domain
+- generated flashcards and quiz questions include citations and mapped domains
 
 Expected output shape:
 
@@ -159,6 +215,8 @@ PASS 1. What is the difference between an access port and a trunk port?
   domain=Network Access confidence=0.70
   citations=Sample CCNA VLAN Notes, chunk 1
 ...
+PASS generated study material checks
+
 Overall score: 9/9 (100%)
 ```
 
@@ -210,4 +268,4 @@ python -m pytest tests/test_qdrant_integration.py
 
 - Answers are extractive and grounded, not yet LLM-synthesized.
 - PDF page markers are extracted but not yet propagated into chunk `page_number`.
-- Quiz generation is scaffolded with validation; full grounded distractor generation is a later milestone.
+- Study generation is deterministic and template-based; richer LLM-assisted generation is a later milestone.

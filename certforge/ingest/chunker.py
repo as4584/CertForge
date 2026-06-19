@@ -17,6 +17,7 @@ class Chunk:
 
 
 HEADING_RE = re.compile(r"^(#{1,6}\s+.+|[A-Z][A-Za-z0-9 /:()-]{3,80})$")
+PAGE_RE = re.compile(r"^Page\s+(\d+)$", re.IGNORECASE)
 
 
 def tokenize(text: str) -> list[str]:
@@ -33,6 +34,7 @@ def chunk_text(text: str, *, max_tokens: int = 220, overlap: int = 45) -> list[C
     chunks: list[Chunk] = []
     current: list[str] = []
     section_title: str | None = None
+    page_number: int | None = None
 
     def flush() -> None:
         nonlocal current
@@ -44,7 +46,7 @@ def chunk_text(text: str, *, max_tokens: int = 220, overlap: int = 45) -> list[C
             Chunk(
                 text=body,
                 chunk_index=len(chunks),
-                page_number=None,
+                page_number=page_number,
                 section_title=section_title,
                 ccna_domain=map_ccna_domain(body),
                 token_count=len(words),
@@ -54,6 +56,13 @@ def chunk_text(text: str, *, max_tokens: int = 220, overlap: int = 45) -> list[C
 
     for block in blocks:
         normalized_heading = block.removeprefix("#").strip()
+        page_match = PAGE_RE.match(block)
+        if page_match:
+            if current:
+                flush()
+                current = []
+            page_number = int(page_match.group(1))
+            continue
         if "\n" not in block and HEADING_RE.match(block) and len(tokenize(block)) <= 10:
             if current:
                 flush()
@@ -74,7 +83,7 @@ def chunk_text(text: str, *, max_tokens: int = 220, overlap: int = 45) -> list[C
                     Chunk(
                         text=body,
                         chunk_index=len(chunks),
-                        page_number=None,
+                        page_number=page_number,
                         section_title=section_title,
                         ccna_domain=map_ccna_domain(body),
                         token_count=len(window),
@@ -86,4 +95,3 @@ def chunk_text(text: str, *, max_tokens: int = 220, overlap: int = 45) -> list[C
     if current:
         flush()
     return chunks
-

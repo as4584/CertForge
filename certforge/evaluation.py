@@ -7,6 +7,9 @@ from pathlib import Path
 
 from certforge.app.models import Answer
 from certforge.generation.chat import INSUFFICIENT, answer_question
+from certforge.generation.flashcards import generate_flashcards, validate_flashcard
+from certforge.generation.quizzes import generate_quiz_questions, validate_quiz_question
+from certforge.retrieval.hybrid import configured_hybrid_search
 
 
 @dataclass(frozen=True)
@@ -113,3 +116,45 @@ def score_results(results: list[EvalResult]) -> float:
     if not results:
         return 0.0
     return sum(1 for result in results if result.passed) / len(results)
+
+
+def evaluate_study_material_generation(
+    conn: sqlite3.Connection,
+    *,
+    topic: str,
+    vector_backend: str,
+    qdrant_url: str,
+    qdrant_collection: str,
+    embedding_model: str,
+) -> list[str]:
+    failures: list[str] = []
+    chunks = configured_hybrid_search(
+        conn,
+        topic,
+        limit=8,
+        vector_backend=vector_backend,
+        qdrant_url=qdrant_url,
+        qdrant_collection=qdrant_collection,
+        embedding_model=embedding_model,
+    )
+    cards = generate_flashcards(topic, chunks, count=3)
+    questions = generate_quiz_questions(topic, chunks, count=3)
+    if not cards:
+        failures.append("no flashcards generated")
+    if not questions:
+        failures.append("no quiz questions generated")
+    for card in cards:
+        if not validate_flashcard(card):
+            failures.append(f"invalid flashcard: {card.front}")
+        if not card.source_chunk_ids or not card.source_title:
+            failures.append(f"flashcard missing citation: {card.front}")
+        if card.ccna_domain == "Unmapped":
+            failures.append(f"flashcard unmapped domain: {card.front}")
+    for question in questions:
+        if not validate_quiz_question(question):
+            failures.append(f"invalid quiz question: {question.question}")
+        if not question.source_chunk_ids or not question.source_title:
+            failures.append(f"quiz question missing citation: {question.question}")
+        if question.ccna_domain == "Unmapped":
+            failures.append(f"quiz question unmapped domain: {question.question}")
+    return failures
