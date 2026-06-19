@@ -13,6 +13,7 @@ class RetrievedChunk:
     ccna_domain: str
     text: str
     retrieval_score: float
+    objective_id: str | None = None
 
 
 @dataclass(frozen=True)

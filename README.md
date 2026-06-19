@@ -107,6 +107,69 @@ Ingestion stores chunks in:
 - SQLite FTS5 keyword index
 - Qdrant collection `certforge_chunks`
 
+## Tier 1 Source Collection
+
+CertForge treats these domains as trusted Tier 1 source candidates:
+
+- `cisco.com`
+- `learningnetwork.cisco.com`
+- `learningcontent.cisco.com`
+- `netacad.com`
+- `rfc-editor.org`
+- `ietf.org`
+
+Never ingest exam dumps, pirated books, leaked questions, or “actual exam questions.” CertForge rejects dump-like URLs and does not mark random blogs/forums as Tier 1.
+
+Collect official source candidates from the curated seed list:
+
+```bash
+certforge collect-sources --cert ccna --domain "Network Access"
+```
+
+Windows PowerShell uses the same command:
+
+```powershell
+certforge collect-sources --cert ccna --domain "Network Access"
+```
+
+Candidates are saved to `data/source_candidates/ccna_sources.jsonl` with `pending_review` status. Review them manually:
+
+```bash
+certforge review-sources
+```
+
+For scripted local testing:
+
+```bash
+certforge review-sources --approve-all
+```
+
+Fetch and ingest only approved Tier 1 candidates:
+
+```bash
+certforge ingest-approved-sources
+```
+
+Approved source ingestion stores the URL, title, fetched timestamp, trust tier, source domain, chunks, FTS5 entries, and vector embeddings. Web content is never used for answers until it has been saved, reviewed, ingested, and cited.
+
+## Blueprint Coverage
+
+The CCNA 200-301 v1.1 blueprint lives at `data/blueprints/ccna_200_301_v1_1.json`.
+
+Show objective-level coverage:
+
+```bash
+certforge objective-coverage
+```
+
+Show uncovered or weakly covered objectives:
+
+```bash
+certforge source-gaps
+```
+
+Coverage reports include chunks, flashcards, and quiz questions per objective.
+
 ## Ask Questions
 
 ```bash

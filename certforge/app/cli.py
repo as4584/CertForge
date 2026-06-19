@@ -18,6 +18,18 @@ from certforge.evaluation import (
     run_eval_item,
     score_results,
 )
+from certforge.ccna.sources import (
+    DEFAULT_CANDIDATES_PATH,
+    append_candidates,
+    collect_candidates,
+    is_whitelisted_tier1_url,
+    load_blueprint,
+    load_candidates,
+    map_objective,
+    normalized_domain,
+    save_candidates,
+)
+from certforge.ccna.domains import DOMAINS
 from certforge.generation.flashcards import generate_flashcards
 from certforge.generation.quizzes import generate_quiz_questions
 from certforge.retrieval.hybrid import configured_hybrid_search
@@ -49,6 +61,7 @@ def _ingest_text(
     path: str | None = None,
     url: str | None = None,
     fetched_at: str | None = None,
+    source_domain: str | None = None,
 ) -> None:
     validate_trust_tier(trust_tier)
     settings = get_settings()
@@ -61,9 +74,11 @@ def _ingest_text(
             trust_tier=trust_tier,
             url=url,
             fetched_at=fetched_at,
+            source_domain=source_domain,
         )
         document_id = db.insert_document(conn, source_id=source_id, title=source_title, raw_text=text, path=path)
         chunks = chunk_text(text, max_tokens=settings.chunk_tokens, overlap=settings.chunk_overlap)
+        blueprint = load_blueprint()
         payload = [
             {
                 "document_id": document_id,
@@ -73,6 +88,7 @@ def _ingest_text(
                 "page_number": chunk.page_number,
                 "section_title": chunk.section_title,
                 "ccna_domain": chunk.ccna_domain,
+                "objective_id": map_objective(chunk.text, chunk.ccna_domain, blueprint),
                 "token_count": chunk.token_count,
             }
             for chunk in chunks
@@ -88,6 +104,7 @@ def _ingest_text(
                     "document_id": document_id,
                     "source_title": source_title,
                     "ccna_domain": item["ccna_domain"],
+                    "objective_id": item["objective_id"],
                     "trust_tier": trust_tier,
                 }
                 for item in payload
@@ -130,7 +147,78 @@ def ingest_pdf(
 @app.command("ingest-web")
 def ingest_web(url: str, trust_tier: int = typer.Option(..., "--trust-tier")) -> None:
     text, fetched_at = extract_web(url)
-    _ingest_text(text, source_title=url, source_type="web", trust_tier=trust_tier, url=url, fetched_at=fetched_at)
+    _ingest_text(
+        text,
+        source_title=url,
+        source_type="web",
+        trust_tier=trust_tier,
+        url=url,
+        fetched_at=fetched_at,
+        source_domain=normalized_domain(url),
+    )
+
+
+@app.command("collect-sources")
+def collect_sources(
+    cert: str = typer.Option(..., "--cert"),
+    domain: Optional[str] = typer.Option(None, "--domain"),
+    output: Path = typer.Option(DEFAULT_CANDIDATES_PATH, "--output"),
+) -> None:
+    candidates = collect_candidates(cert, domain)
+    append_candidates(candidates, output)
+    for candidate in candidates:
+        typer.echo(f"{candidate.status}: tier {candidate.trust_tier} {candidate.domain} {candidate.title} <{candidate.url}>")
+    typer.echo(f"Saved {len(candidates)} candidates to {output}")
+
+
+@app.command("review-sources")
+def review_sources(
+    approve_all: bool = typer.Option(False, "--approve-all"),
+    reject_all: bool = typer.Option(False, "--reject-all"),
+    candidates_path: Path = typer.Option(DEFAULT_CANDIDATES_PATH, "--candidates"),
+) -> None:
+    candidates = load_candidates(candidates_path)
+    updated = []
+    for candidate in candidates:
+        if candidate.status != "pending_review":
+            updated.append(candidate)
+            continue
+        typer.echo(f"{candidate.title}\n  {candidate.url}\n  {candidate.reason}")
+        if approve_all:
+            status = "approved"
+        elif reject_all:
+            status = "rejected"
+        else:
+            response = typer.prompt("Approve this source? y/n", default="n").strip().lower()
+            status = "approved" if response in {"y", "yes"} else "rejected"
+        updated.append(type(candidate)(**{**candidate.__dict__, "status": status}))
+        typer.echo(f"  -> {status}")
+    save_candidates(updated, candidates_path)
+
+
+@app.command("ingest-approved-sources")
+def ingest_approved_sources(
+    candidates_path: Path = typer.Option(DEFAULT_CANDIDATES_PATH, "--candidates"),
+) -> None:
+    candidates = load_candidates(candidates_path)
+    approved = [candidate for candidate in candidates if candidate.status == "approved"]
+    ingested = 0
+    for candidate in approved:
+        if candidate.trust_tier != 1 or not is_whitelisted_tier1_url(candidate.url):
+            typer.echo(f"Skipping non-Tier-1 or non-whitelisted source: {candidate.url}")
+            continue
+        text, fetched_at = extract_web(candidate.url)
+        _ingest_text(
+            text,
+            source_title=candidate.title,
+            source_type="web",
+            trust_tier=1,
+            url=candidate.url,
+            fetched_at=fetched_at,
+            source_domain=normalized_domain(candidate.url),
+        )
+        ingested += 1
+    typer.echo(f"Ingested {ingested} approved sources.")
 
 
 @app.command()
@@ -225,7 +313,7 @@ def list_chunks(domain: Optional[str] = typer.Option(None, "--domain")) -> None:
             params = (domain,)
         rows = conn.execute(
             f"""
-            SELECT chunks.id, chunks.ccna_domain, chunks.page_number, chunks.section_title,
+            SELECT chunks.id, chunks.ccna_domain, chunks.objective_id, chunks.page_number, chunks.section_title,
                    sources.title AS source_title, sources.trust_tier, documents.title AS document_title
             FROM chunks
             JOIN sources ON sources.id = chunks.source_id
@@ -238,6 +326,7 @@ def list_chunks(domain: Optional[str] = typer.Option(None, "--domain")) -> None:
         for row in rows:
             typer.echo(
                 f"{row['id']}: domain={row['ccna_domain']} source={row['source_title']} "
+                f"objective={row['objective_id'] or '-'} "
                 f"tier={row['trust_tier']} document={row['document_title']} "
                 f"page={row['page_number'] or '-'} section={row['section_title'] or '-'}"
             )
@@ -252,7 +341,8 @@ def show_chunk(chunk_id: int) -> None:
         row = rows[0]
         typer.echo(
             f"{row['source_title']} / tier {row['source_tier']} / {row['document_title']} / "
-            f"page {row['page_number'] or '-'} / section {row['section_title'] or '-'} / {row['ccna_domain']}"
+            f"page {row['page_number'] or '-'} / section {row['section_title'] or '-'} / "
+            f"{row['ccna_domain']} / objective {row['objective_id'] or '-'}"
         )
         typer.echo(row["text"])
 
@@ -293,8 +383,8 @@ def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = type
         for card in cards:
             conn.execute(
                 """
-                INSERT INTO flashcards(front, back, source_chunk_ids, source_title, ccna_domain, difficulty, confidence_score)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO flashcards(front, back, source_chunk_ids, source_title, ccna_domain, objective_id, difficulty, confidence_score)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     card.front,
@@ -302,6 +392,7 @@ def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = type
                     db.dump_json(card.source_chunk_ids),
                     card.source_title,
                     card.ccna_domain,
+                    card.objective_id,
                     card.difficulty,
                     card.confidence_score,
                 ),
@@ -331,9 +422,9 @@ def make_quiz(topic: str = typer.Option(..., "--topic"), count: int = typer.Opti
                 """
                 INSERT INTO quiz_questions(
                   quiz_id, question, question_type, choices, correct_answer, explanation,
-                  source_chunk_ids, source_title, ccna_domain, difficulty, confidence_score
+                  source_chunk_ids, source_title, ccna_domain, objective_id, difficulty, confidence_score
                 )
-                VALUES (?, ?, 'multiple_choice', ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, 'multiple_choice', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     quiz_id,
@@ -344,6 +435,7 @@ def make_quiz(topic: str = typer.Option(..., "--topic"), count: int = typer.Opti
                     db.dump_json(question.source_chunk_ids),
                     question.source_title,
                     question.ccna_domain,
+                    question.objective_id,
                     question.difficulty,
                     question.confidence_score,
                 ),
@@ -447,6 +539,36 @@ def study_report() -> None:
         typer.echo("\nSource trust distribution:")
         for row in conn.execute("SELECT trust_tier, COUNT(*) AS count FROM sources GROUP BY trust_tier ORDER BY trust_tier"):
             typer.echo(f"- Tier {row['trust_tier']}: {row['count']}")
+
+
+@app.command("objective-coverage")
+def objective_coverage() -> None:
+    blueprint = load_blueprint()
+    with _conn() as conn:
+        typer.echo("CCNA Objective Coverage")
+        for domain in DOMAINS:
+            typer.echo(f"\n{domain}")
+            for objective in [item for item in blueprint if item.domain == domain]:
+                chunk_count = conn.execute("SELECT COUNT(*) FROM chunks WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
+                card_count = conn.execute("SELECT COUNT(*) FROM flashcards WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
+                question_count = conn.execute("SELECT COUNT(*) FROM quiz_questions WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
+                status = "uncovered" if chunk_count == 0 else "weak" if chunk_count < 2 else "covered"
+                typer.echo(
+                    f"- {objective.objective_id} {status}: chunks={chunk_count} "
+                    f"cards={card_count} questions={question_count} {objective.objective_text}"
+                )
+
+
+@app.command("source-gaps")
+def source_gaps() -> None:
+    blueprint = load_blueprint()
+    with _conn() as conn:
+        typer.echo("Uncovered or weakly covered objectives")
+        for objective in blueprint:
+            chunk_count = conn.execute("SELECT COUNT(*) FROM chunks WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
+            if chunk_count < 2:
+                label = "uncovered" if chunk_count == 0 else "weak"
+                typer.echo(f"- {objective.objective_id} {label} [{objective.domain}]: {objective.objective_text}")
 
 
 @app.command("eval")

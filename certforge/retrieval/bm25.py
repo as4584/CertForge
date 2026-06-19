@@ -18,7 +18,7 @@ def keyword_search(conn: sqlite3.Connection, query: str, *, limit: int = 8) -> l
     rows = conn.execute(
         """
         SELECT chunks.id AS chunk_id, sources.title AS source_title, sources.trust_tier AS source_tier,
-               documents.title AS document_title, chunks.page_number, chunks.ccna_domain, chunks.text,
+               documents.title AS document_title, chunks.page_number, chunks.ccna_domain, chunks.objective_id, chunks.text,
                bm25(chunks_fts) AS rank
         FROM chunks_fts
         JOIN chunks ON chunks.id = chunks_fts.rowid
@@ -44,6 +44,7 @@ def keyword_search(conn: sqlite3.Connection, query: str, *, limit: int = 8) -> l
                 ccna_domain=row["ccna_domain"],
                 text=row["text"],
                 retrieval_score=score,
+                objective_id=row["objective_id"],
             )
         )
     return results

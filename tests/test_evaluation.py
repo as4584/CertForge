@@ -118,7 +118,7 @@ def test_missing_citation_failure():
         citations=[],
         confidence_score=0.8,
         verification_results=[VerificationResult("An access port belongs to one VLAN.", "supported", [1], "")],
-        retrieved_chunks=[RetrievedChunk(1, "Sample", 2, "Sample", None, "Network Access", "access port", 1.0)],
+        retrieved_chunks=[RetrievedChunk(1, "Sample", 2, "Sample", None, "Network Access", "access port", 1.0, "2.1")],
         ccna_domain="Network Access",
     )
 
@@ -135,7 +135,7 @@ def test_confidence_threshold_failure():
         citations=["Sample, chunk 1"],
         confidence_score=0.4,
         verification_results=[VerificationResult("An access port belongs to one VLAN.", "supported", [1], "")],
-        retrieved_chunks=[RetrievedChunk(1, "Sample", 2, "Sample", None, "Network Access", "access port", 1.0)],
+        retrieved_chunks=[RetrievedChunk(1, "Sample", 2, "Sample", None, "Network Access", "access port", 1.0, "2.1")],
         ccna_domain="Network Access",
     )
 

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS sources (
   url TEXT,
   source_type TEXT NOT NULL,
   trust_tier INTEGER NOT NULL CHECK (trust_tier BETWEEN 1 AND 5),
+  source_domain TEXT,
   fetched_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   notes TEXT
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS chunks (
   page_number INTEGER,
   section_title TEXT,
   ccna_domain TEXT NOT NULL DEFAULT 'Unmapped',
+  objective_id TEXT,
   token_count INTEGER NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -66,6 +68,7 @@ CREATE TABLE IF NOT EXISTS flashcards (
   source_chunk_ids TEXT NOT NULL,
   source_title TEXT NOT NULL DEFAULT '',
   ccna_domain TEXT NOT NULL,
+  objective_id TEXT,
   difficulty TEXT NOT NULL DEFAULT 'medium',
   confidence_score REAL NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
   source_chunk_ids TEXT NOT NULL,
   source_title TEXT NOT NULL DEFAULT '',
   ccna_domain TEXT NOT NULL,
+  objective_id TEXT,
   difficulty TEXT NOT NULL DEFAULT 'medium',
   confidence_score REAL NOT NULL
 );
@@ -184,12 +188,28 @@ def ensure_columns(conn: sqlite3.Connection) -> None:
     }
     if "source_title" not in table_columns:
         conn.execute("ALTER TABLE flashcards ADD COLUMN source_title TEXT NOT NULL DEFAULT ''")
+    if "objective_id" not in table_columns:
+        conn.execute("ALTER TABLE flashcards ADD COLUMN objective_id TEXT")
     table_columns = {
         row["name"]
         for row in conn.execute("PRAGMA table_info(quiz_questions)").fetchall()
     }
     if "source_title" not in table_columns:
         conn.execute("ALTER TABLE quiz_questions ADD COLUMN source_title TEXT NOT NULL DEFAULT ''")
+    if "objective_id" not in table_columns:
+        conn.execute("ALTER TABLE quiz_questions ADD COLUMN objective_id TEXT")
+    table_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(sources)").fetchall()
+    }
+    if "source_domain" not in table_columns:
+        conn.execute("ALTER TABLE sources ADD COLUMN source_domain TEXT")
+    table_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(chunks)").fetchall()
+    }
+    if "objective_id" not in table_columns:
+        conn.execute("ALTER TABLE chunks ADD COLUMN objective_id TEXT")
 
 
 def insert_source(
@@ -202,13 +222,14 @@ def insert_source(
     url: str | None = None,
     fetched_at: str | None = None,
     notes: str | None = None,
+    source_domain: str | None = None,
 ) -> int:
     cur = conn.execute(
         """
-        INSERT INTO sources(title, author, url, source_type, trust_tier, fetched_at, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sources(title, author, url, source_type, trust_tier, source_domain, fetched_at, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (title, author, url, source_type, trust_tier, fetched_at, notes),
+        (title, author, url, source_type, trust_tier, source_domain, fetched_at, notes),
     )
     return int(cur.lastrowid)
 
@@ -235,9 +256,9 @@ def insert_chunks(conn: sqlite3.Connection, chunks: Iterable[dict[str, Any]]) ->
             """
             INSERT INTO chunks(
               document_id, source_id, text, chunk_index, page_number, section_title,
-              ccna_domain, token_count
+              ccna_domain, objective_id, token_count
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 chunk["document_id"],
@@ -247,6 +268,7 @@ def insert_chunks(conn: sqlite3.Connection, chunks: Iterable[dict[str, Any]]) ->
                 chunk.get("page_number"),
                 chunk.get("section_title"),
                 chunk["ccna_domain"],
+                chunk.get("objective_id"),
                 chunk["token_count"],
             ),
         )

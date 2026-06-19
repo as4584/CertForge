@@ -15,6 +15,7 @@ class QuizQuestionDraft:
     source_chunk_ids: list[int]
     source_title: str
     ccna_domain: str
+    objective_id: str | None
     difficulty: str
     confidence_score: float
 
@@ -133,6 +134,7 @@ def generate_quiz_questions(topic: str, chunks: list[RetrievedChunk], *, count: 
                 source_chunk_ids=[chunk.chunk_id],
                 source_title=chunk.source_title,
                 ccna_domain=chunk.ccna_domain,
+                objective_id=chunk.objective_id,
                 difficulty="medium",
                 confidence_score=0.72 if chunk.source_tier <= 3 else 0.45,
             )

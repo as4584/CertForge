@@ -3,7 +3,7 @@ from certforge.generation.quizzes import QuizQuestionDraft, validate_quiz_questi
 
 
 def test_flashcard_rejects_unsourced_cards():
-    card = FlashcardDraft("What is VLAN?", "A broadcast domain.", [], "", "Network Access", "easy", 0.5)
+    card = FlashcardDraft("What is VLAN?", "A broadcast domain.", [], "", "Network Access", None, "easy", 0.5)
     assert not validate_flashcard(card)
 
 
@@ -16,6 +16,7 @@ def test_quiz_rejects_duplicate_choices():
         source_chunk_ids=[1],
         source_title="Sample",
         ccna_domain="Network Access",
+        objective_id="2.1",
         difficulty="easy",
         confidence_score=0.8,
     )

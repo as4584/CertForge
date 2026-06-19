@@ -14,6 +14,7 @@ class FlashcardDraft:
     source_chunk_ids: list[int]
     source_title: str
     ccna_domain: str
+    objective_id: str | None
     difficulty: str
     confidence_score: float
 
@@ -73,6 +74,7 @@ def make_flashcard_from_chunk(topic: str, chunk: RetrievedChunk) -> FlashcardDra
         source_chunk_ids=[chunk.chunk_id],
         source_title=chunk.source_title,
         ccna_domain=chunk.ccna_domain,
+        objective_id=chunk.objective_id,
         difficulty="medium",
         confidence_score=0.7 if chunk.source_tier <= 3 else 0.45,
     )
@@ -94,6 +96,7 @@ def generate_flashcards(topic: str, chunks: list[RetrievedChunk], *, count: int)
                 source_chunk_ids=[chunk.chunk_id],
                 source_title=chunk.source_title,
                 ccna_domain=chunk.ccna_domain,
+                objective_id=chunk.objective_id,
                 difficulty="medium",
                 confidence_score=0.7 if chunk.source_tier <= 3 else 0.45,
             )

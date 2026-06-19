@@ -193,6 +193,7 @@ def _rows_to_retrieved(
                 ccna_domain=row["ccna_domain"],
                 text=row["text"],
                 retrieval_score=score,
+                objective_id=row["objective_id"],
             )
         )
     return sorted(results, key=lambda item: item.retrieval_score, reverse=True)
@@ -210,7 +211,7 @@ def sqlite_vector_search(
     rows = conn.execute(
         """
         SELECT chunks.id AS chunk_id, sources.title AS source_title, sources.trust_tier AS source_tier,
-               documents.title AS document_title, chunks.page_number, chunks.ccna_domain, chunks.text,
+               documents.title AS document_title, chunks.page_number, chunks.ccna_domain, chunks.objective_id, chunks.text,
                chunk_vectors.embedding_json
         FROM chunk_vectors
         JOIN chunks ON chunks.id = chunk_vectors.chunk_id

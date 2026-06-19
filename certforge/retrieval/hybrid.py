@@ -51,6 +51,7 @@ def merge_results(
             ccna_domain=item.ccna_domain,
             text=item.text,
             retrieval_score=scores[item.chunk_id],
+            objective_id=item.objective_id,
         )
         for item in merged.values()
     ]
@@ -73,6 +74,7 @@ def rerank_with_query_overlap(query: str, results: list[RetrievedChunk]) -> list
                 ccna_domain=item.ccna_domain,
                 text=item.text,
                 retrieval_score=score,
+                objective_id=item.objective_id,
             )
         )
     return sorted(reranked, key=lambda item: item.retrieval_score, reverse=True)
