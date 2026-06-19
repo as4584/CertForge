@@ -30,3 +30,4 @@ class Answer:
     confidence_score: float
     verification_results: list[VerificationResult]
     retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
+    ccna_domain: str = "Unmapped"

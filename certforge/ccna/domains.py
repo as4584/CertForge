@@ -39,6 +39,9 @@ DOMAIN_KEYWORDS = {
         "route",
         "router",
         "ospf",
+        "eigrp",
+        "feasible successor",
+        "successor",
         "default gateway",
         "static route",
         "longest match",
@@ -85,4 +88,3 @@ def map_ccna_domain(text: str) -> str:
     }
     best_domain, best_score = max(scores.items(), key=lambda item: item[1])
     return best_domain if best_score > 0 else "Unmapped"
-

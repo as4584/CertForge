@@ -11,6 +11,7 @@ from certforge.ingest.chunker import chunk_text
 from certforge.ingest.pdf import extract_pdf
 from certforge.ingest.text import extract_text_file
 from certforge.ingest.web import extract_web
+from certforge.evaluation import load_eval_dataset, run_eval_item, score_results
 from certforge.retrieval.hybrid import configured_hybrid_search
 from certforge.retrieval.vector import index_vectors
 from certforge.truth.source_quality import validate_trust_tier
@@ -169,6 +170,7 @@ def ask(query: str, show_chunks: bool = typer.Option(False, "--show-chunks")) ->
             typer.echo("\nCitations:")
             for item in answer.citations:
                 typer.echo(f"- {item}")
+        typer.echo(f"\nCCNA domain: {answer.ccna_domain}")
         if answer.verification_results:
             typer.echo("\nClaim verification:")
             for result in answer.verification_results:
@@ -246,6 +248,36 @@ def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = type
 def make_quiz(topic: str = typer.Option(..., "--topic"), count: int = typer.Option(10, "--count")) -> None:
     typer.echo("Quiz generation validation is scaffolded; full grounded distractor generation is next milestone.")
     typer.echo(f"Requested topic={topic}, count={count}")
+
+
+@app.command("eval")
+def eval_command(path: Path) -> None:
+    settings = get_settings()
+    items = load_eval_dataset(path)
+    results = []
+    with _conn() as conn:
+        for index, item in enumerate(items, start=1):
+            result = run_eval_item(
+                conn,
+                item,
+                vector_backend=settings.vector_backend,
+                qdrant_url=settings.qdrant_url,
+                qdrant_collection=settings.qdrant_collection,
+                embedding_model=settings.embedding_model,
+            )
+            results.append(result)
+            status = "PASS" if result.passed else "FAIL"
+            typer.echo(f"{status} {index}. {item.question}")
+            typer.echo(f"  domain={result.answer.ccna_domain} confidence={result.answer.confidence_score:.2f}")
+            if result.answer.citations:
+                typer.echo(f"  citations={'; '.join(result.answer.citations)}")
+            if result.failures:
+                typer.echo(f"  failures={'; '.join(result.failures)}")
+
+    score = score_results(results)
+    typer.echo(f"\nOverall score: {sum(1 for result in results if result.passed)}/{len(results)} ({score:.0%})")
+    if any(not result.passed for result in results):
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

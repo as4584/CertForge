@@ -4,6 +4,7 @@ import re
 import sqlite3
 
 from certforge.app.models import Answer, RetrievedChunk
+from certforge.ccna.mapping import best_effort_domain
 from certforge.retrieval.hybrid import configured_hybrid_search
 from certforge.truth.confidence import confidence_score
 from certforge.truth.source_quality import average_tier_warning
@@ -32,6 +33,11 @@ def _query_terms(query: str) -> set[str]:
     return {word.lower() for word in re.findall(r"[A-Za-z0-9-]{3,}", query) if word.lower() not in stopwords}
 
 
+def _requires_exact_evidence(query: str) -> bool:
+    lowered = query.lower()
+    return "what port" in lowered or "which port" in lowered
+
+
 def _best_sentences(query: str, chunks: list[RetrievedChunk], *, max_sentences: int = 4) -> list[tuple[str, RetrievedChunk]]:
     terms = _query_terms(query)
     candidates: list[tuple[float, str, RetrievedChunk]] = []
@@ -42,6 +48,8 @@ def _best_sentences(query: str, chunks: list[RetrievedChunk], *, max_sentences: 
                 continue
             words = _query_terms(sentence)
             overlap = len(terms & words)
+            if _requires_exact_evidence(query) and terms - words:
+                continue
             score = overlap + chunk.retrieval_score
             if overlap:
                 candidates.append((score, sentence, chunk))
@@ -73,12 +81,13 @@ def answer_question(
         qdrant_collection=qdrant_collection,
         embedding_model=embedding_model,
     )
+    domain = best_effort_domain(query, chunks)
     if not chunks or all(chunk.source_tier > 3 for chunk in chunks[:3]):
-        return Answer(INSUFFICIENT, [], 0.0, [], chunks)
+        return Answer(INSUFFICIENT, [], 0.0, [], chunks, domain)
 
     selected = _best_sentences(query, chunks)
     if not selected:
-        return Answer(INSUFFICIENT, [], 0.0, [], chunks)
+        return Answer(INSUFFICIENT, [], 0.0, [], chunks, domain)
 
     lines = [f"{sentence} [{citation(chunk)}]" for sentence, chunk in selected]
     warning = average_tier_warning([chunk.source_tier for chunk in chunks])
@@ -97,4 +106,5 @@ def answer_question(
 
     store_verification(conn, answer_text=text, results=verification)
     citations = sorted({citation(chunk) for _, chunk in selected})
-    return Answer(text, citations, confidence_score(chunks, verification), verification, chunks)
+    domain = best_effort_domain(text, chunks)
+    return Answer(text, citations, confidence_score(chunks, verification), verification, chunks, domain)

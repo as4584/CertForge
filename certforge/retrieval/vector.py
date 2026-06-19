@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 from certforge.app import db
 from certforge.app.models import RetrievedChunk
@@ -48,7 +49,7 @@ class SentenceTransformerEmbeddingProvider:
             self._model = SentenceTransformer(model_name)
 
     def embed(self, text: str) -> list[float]:
-        vector = self._model.encode(text, normalize_embeddings=True)
+        vector = self._model.encode(text, normalize_embeddings=True, show_progress_bar=False)
         return [float(value) for value in vector.tolist()]
 
 
@@ -57,6 +58,11 @@ class VectorIndexResult:
     provider: str
     backend: str
     fallback_reason: str | None = None
+
+
+@lru_cache(maxsize=4)
+def get_sentence_transformer_provider(model_name: str) -> SentenceTransformerEmbeddingProvider:
+    return SentenceTransformerEmbeddingProvider(model_name)
 
 
 def cosine(left: list[float], right: list[float]) -> float:
@@ -141,7 +147,7 @@ def index_vectors(
     metadata_list = list(metadata)
     if vector_backend == "qdrant":
         try:
-            provider = SentenceTransformerEmbeddingProvider(embedding_model)
+            provider = get_sentence_transformer_provider(embedding_model)
             store_qdrant_vectors(
                 collection_name=qdrant_collection,
                 url=qdrant_url,
@@ -232,7 +238,7 @@ def qdrant_vector_search(
     except ImportError as exc:
         raise RuntimeError("qdrant-client is not installed") from exc
 
-    provider = SentenceTransformerEmbeddingProvider(embedding_model)
+    provider = get_sentence_transformer_provider(embedding_model)
     query_vector = provider.embed(query)
     client = QdrantClient(url=qdrant_url)
 

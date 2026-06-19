@@ -4,7 +4,7 @@ CertForge is a local-first AI study engine for certification work, starting with
 
 This is not a SaaS app. There are no users, auth, billing, teams, public APIs, rate limiting, or cloud-first workflows.
 
-## Install on Ubuntu
+## Install on Linux
 
 ```bash
 cd CertForge
@@ -23,6 +23,16 @@ source .venv/bin/activate
 uv pip install -e ".[dev]"
 ```
 
+## Install on Windows PowerShell
+
+```powershell
+cd CertForge
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
 ## Start Qdrant
 
 Qdrant is the default vector backend for normal local use.
@@ -30,6 +40,14 @@ Qdrant is the default vector backend for normal local use.
 ```bash
 docker run -p 6333:6333 \
   -v "$(pwd)/data/qdrant:/qdrant/storage" \
+  qdrant/qdrant
+```
+
+Windows PowerShell:
+
+```powershell
+docker run -p 6333:6333 `
+  -v "${PWD}\data\qdrant:/qdrant/storage" `
   qdrant/qdrant
 ```
 
@@ -45,6 +63,14 @@ Offline/test fallback:
 
 ```bash
 export CERTFORGE_VECTOR_BACKEND=sqlite
+```
+
+Windows PowerShell:
+
+```powershell
+$env:CERTFORGE_VECTOR_BACKEND = "qdrant"
+$env:CERTFORGE_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+$env:CERTFORGE_QDRANT_URL = "http://localhost:6333"
 ```
 
 Backward compatibility: `CERTFORGE_USE_QDRANT=1` still maps to Qdrant when `CERTFORGE_VECTOR_BACKEND` is not set.
@@ -64,6 +90,14 @@ The repo includes `data/sample_ccna_vlans.md`.
 ```bash
 certforge ingest-text data/sample_ccna_vlans.md \
   --source-title "Sample CCNA VLAN Notes" \
+  --trust-tier 2
+```
+
+Windows PowerShell:
+
+```powershell
+certforge ingest-text data\sample_ccna_vlans.md `
+  --source-title "Sample CCNA VLAN Notes" `
   --trust-tier 2
 ```
 
@@ -92,6 +126,43 @@ certforge list-documents
 certforge show-chunk 1
 certforge verify-answer "An access port carries one VLAN." "access port VLAN"
 ```
+
+## Run Evaluations
+
+CertForge includes a small CCNA grounding eval at `data/evals/ccna_vlan_eval.jsonl`.
+
+Linux/macOS:
+
+```bash
+certforge eval data/evals/ccna_vlan_eval.jsonl
+```
+
+Windows PowerShell:
+
+```powershell
+certforge eval data\evals\ccna_vlan_eval.jsonl
+```
+
+The eval harness checks:
+
+- answers are refused when source material is insufficient
+- citations exist when an answer is expected
+- confidence meets the item threshold
+- retrieved chunks contain expected source keywords
+- unsupported claims are flagged
+- the best-effort CCNA domain matches the expected domain
+
+Expected output shape:
+
+```text
+PASS 1. What is the difference between an access port and a trunk port?
+  domain=Network Access confidence=0.70
+  citations=Sample CCNA VLAN Notes, chunk 1
+...
+Overall score: 9/9 (100%)
+```
+
+The command exits non-zero if any eval item fails.
 
 ## Trust Tiers
 
