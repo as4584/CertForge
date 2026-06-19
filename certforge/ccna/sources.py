@@ -208,16 +208,54 @@ def collect_candidates(cert: str, domain: str | None = None) -> list[SourceCandi
     return candidates
 
 
+def build_coverage_pack_candidates(cert: str) -> list[SourceCandidate]:
+    if cert.lower() != "ccna":
+        raise ValueError("Only --cert ccna is currently supported")
+    now = datetime.now(timezone.utc).isoformat()
+    candidates: dict[str, SourceCandidate] = {}
+    for objective in load_blueprint():
+        if objective.domain == "Unmapped":
+            continue
+        trust_tier, status, reason = classify_candidate(objective.source_url, objective.source_title)
+        if status != "pending_review":
+            continue
+        if objective.source_url in candidates:
+            continue
+        candidates[objective.source_url] = SourceCandidate(
+            url=objective.source_url,
+            title=objective.source_title,
+            domain=objective.domain,
+            likely_objective_id=objective.objective_id,
+            trust_tier=trust_tier,
+            reason=f"Coverage pack seed for objective {objective.objective_id}. {reason}",
+            fetched_at=now,
+            status="pending_review",
+        )
+    return list(candidates.values())
+
+
+def review_warning(candidate: SourceCandidate) -> str | None:
+    if candidate.likely_objective_id.endswith(".0"):
+        return "Broad domain seed; review carefully and expect some chunks to remain Unmapped."
+    if "index.html" in candidate.url:
+        return "Broad certification page; objective mapping may be weak until more focused docs are added."
+    if candidate.trust_tier != 1:
+        return "Trust tier is not Tier 1; do not ingest as trusted source without caution."
+    return None
+
+
 def append_candidates(candidates: list[SourceCandidate], path: Path = DEFAULT_CANDIDATES_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = set()
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                existing.add(json.loads(line)["url"])
+                data = json.loads(line)
+                existing.add((data["url"], data.get("likely_objective_id", "")))
     with path.open("a", encoding="utf-8") as handle:
         for candidate in candidates:
-            if candidate.url in existing:
+            key = (candidate.url, candidate.likely_objective_id)
+            if key in existing:
                 continue
             handle.write(json.dumps(candidate.__dict__, separators=(",", ":")) + "\n")
 

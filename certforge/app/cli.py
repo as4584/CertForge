@@ -21,12 +21,14 @@ from certforge.evaluation import (
 from certforge.ccna.sources import (
     DEFAULT_CANDIDATES_PATH,
     append_candidates,
+    build_coverage_pack_candidates,
     collect_candidates,
     is_whitelisted_tier1_url,
     load_blueprint,
     load_candidates,
     map_objective,
     normalized_domain,
+    review_warning,
     save_candidates,
 )
 from certforge.ccna.domains import DOMAINS
@@ -171,6 +173,17 @@ def collect_sources(
     typer.echo(f"Saved {len(candidates)} candidates to {output}")
 
 
+@app.command("build-coverage-pack")
+def build_coverage_pack(
+    cert: str = typer.Option(..., "--cert"),
+    output: Path = typer.Option(DEFAULT_CANDIDATES_PATH, "--output"),
+) -> None:
+    candidates = build_coverage_pack_candidates(cert)
+    append_candidates(candidates, output)
+    typer.echo(f"Collected {len(candidates)} Tier 1 coverage-pack candidates into {output}")
+    typer.echo("All candidates remain pending_review; nothing was ingested.")
+
+
 @app.command("review-sources")
 def review_sources(
     approve_all: bool = typer.Option(False, "--approve-all"),
@@ -183,7 +196,18 @@ def review_sources(
         if candidate.status != "pending_review":
             updated.append(candidate)
             continue
-        typer.echo(f"{candidate.title}\n  {candidate.url}\n  {candidate.reason}")
+        warning = review_warning(candidate)
+        typer.echo(
+            f"{candidate.title}\n"
+            f"  URL: {candidate.url}\n"
+            f"  Proposed domain: {candidate.domain}\n"
+            f"  Proposed objective_id: {candidate.likely_objective_id}\n"
+            f"  Source domain: {normalized_domain(candidate.url)}\n"
+            f"  Trust tier: {candidate.trust_tier}\n"
+            f"  Reason: {candidate.reason}"
+        )
+        if warning:
+            typer.echo(f"  Warning: {warning}")
         if approve_all:
             status = "approved"
         elif reject_all:
@@ -202,6 +226,9 @@ def ingest_approved_sources(
 ) -> None:
     candidates = load_candidates(candidates_path)
     approved = [candidate for candidate in candidates if candidate.status == "approved"]
+    if not approved:
+        typer.echo("No approved sources to ingest.")
+        return
     ingested = 0
     for candidate in approved:
         if candidate.trust_tier != 1 or not is_whitelisted_tier1_url(candidate.url):
@@ -366,19 +393,105 @@ def verify_answer(answer: str, query: str) -> None:
             typer.echo(f"{result.status}: {result.claim} -> chunks {result.supporting_chunk_ids}")
 
 
+def objective_chunks(conn, objective_id: str):
+    return list(
+        conn.execute(
+            """
+            SELECT chunks.id AS chunk_id, sources.title AS source_title, sources.trust_tier AS source_tier,
+                   documents.title AS document_title, chunks.page_number, chunks.ccna_domain,
+                   chunks.objective_id, chunks.text
+            FROM chunks
+            JOIN sources ON sources.id = chunks.source_id
+            JOIN documents ON documents.id = chunks.document_id
+            WHERE chunks.objective_id = ?
+            ORDER BY sources.trust_tier, chunks.id
+            """,
+            (objective_id,),
+        )
+    )
+
+
+def objective_coverage_counts(conn, objective_id: str) -> dict[str, int]:
+    row = conn.execute(
+        """
+        SELECT
+          COUNT(*) AS chunks,
+          SUM(CASE WHEN sources.trust_tier <= 2 THEN 1 ELSE 0 END) AS trusted_chunks,
+          SUM(CASE WHEN sources.trust_tier = 1 THEN 1 ELSE 0 END) AS tier1_chunks
+        FROM chunks JOIN sources ON sources.id = chunks.source_id
+        WHERE chunks.objective_id = ?
+        """,
+        (objective_id,),
+    ).fetchone()
+    cards = conn.execute("SELECT COUNT(*) FROM flashcards WHERE objective_id = ?", (objective_id,)).fetchone()[0]
+    questions = conn.execute("SELECT COUNT(*) FROM quiz_questions WHERE objective_id = ?", (objective_id,)).fetchone()[0]
+    return {
+        "chunks": int(row["chunks"] or 0),
+        "trusted_chunks": int(row["trusted_chunks"] or 0),
+        "tier1_chunks": int(row["tier1_chunks"] or 0),
+        "flashcards": int(cards or 0),
+        "quiz_questions": int(questions or 0),
+    }
+
+
+def objective_coverage_status(counts: dict[str, int]) -> str:
+    chunks = counts["chunks"]
+    trusted_chunks = counts["trusted_chunks"]
+    tier1_chunks = counts["tier1_chunks"]
+    if chunks == 0:
+        return "Uncovered"
+    if chunks <= 2:
+        return "Weak"
+    if chunks >= 5 and tier1_chunks >= 1:
+        return "Strong"
+    if trusted_chunks >= 3:
+        return "Covered"
+    return "Weak"
+
+
+def objective_is_sufficient(conn, objective_id: str) -> bool:
+    return objective_coverage_status(objective_coverage_counts(conn, objective_id)) in {"Covered", "Strong"}
+
+
 @app.command("make-flashcards")
-def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = typer.Option(10, "--count")) -> None:
+def make_flashcards(
+    topic: str = typer.Option("VLANs", "--topic"),
+    objective_id: Optional[str] = typer.Option(None, "--objective-id"),
+    count: int = typer.Option(10, "--count"),
+) -> None:
     settings = get_settings()
     with _conn() as conn:
-        chunks = configured_hybrid_search(
-            conn,
-            topic,
-            limit=max(count, 8),
-            vector_backend=settings.vector_backend,
-            qdrant_url=settings.qdrant_url,
-            qdrant_collection=settings.qdrant_collection,
-            embedding_model=settings.embedding_model,
-        )
+        if objective_id:
+            if not objective_is_sufficient(conn, objective_id):
+                typer.echo(f"Objective {objective_id} has weak or no coverage. Ingest more trusted sources before generating flashcards.")
+                raise typer.Exit(1)
+            from certforge.app.models import RetrievedChunk
+
+            chunks = [
+                RetrievedChunk(
+                    row["chunk_id"],
+                    row["source_title"],
+                    row["source_tier"],
+                    row["document_title"],
+                    row["page_number"],
+                    row["ccna_domain"],
+                    row["text"],
+                    1.0,
+                    row["objective_id"],
+                )
+                for row in objective_chunks(conn, objective_id)
+            ]
+            topic = objective_id
+        else:
+            chunks = configured_hybrid_search(
+                conn,
+                topic,
+                limit=max(count, 8),
+                vector_backend=settings.vector_backend,
+                qdrant_url=settings.qdrant_url,
+                qdrant_collection=settings.qdrant_collection,
+                embedding_model=settings.embedding_model,
+            )
         cards = generate_flashcards(topic, chunks, count=count)
         for card in cards:
             conn.execute(
@@ -402,18 +515,44 @@ def make_flashcards(topic: str = typer.Option(..., "--topic"), count: int = type
 
 
 @app.command("make-quiz")
-def make_quiz(topic: str = typer.Option(..., "--topic"), count: int = typer.Option(10, "--count")) -> None:
+def make_quiz(
+    topic: str = typer.Option("VLANs", "--topic"),
+    objective_id: Optional[str] = typer.Option(None, "--objective-id"),
+    count: int = typer.Option(10, "--count"),
+) -> None:
     settings = get_settings()
     with _conn() as conn:
-        chunks = configured_hybrid_search(
-            conn,
-            topic,
-            limit=max(count, 8),
-            vector_backend=settings.vector_backend,
-            qdrant_url=settings.qdrant_url,
-            qdrant_collection=settings.qdrant_collection,
-            embedding_model=settings.embedding_model,
-        )
+        if objective_id:
+            if not objective_is_sufficient(conn, objective_id):
+                typer.echo(f"Objective {objective_id} has weak or no coverage. Ingest more trusted sources before generating quizzes.")
+                raise typer.Exit(1)
+            from certforge.app.models import RetrievedChunk
+
+            chunks = [
+                RetrievedChunk(
+                    row["chunk_id"],
+                    row["source_title"],
+                    row["source_tier"],
+                    row["document_title"],
+                    row["page_number"],
+                    row["ccna_domain"],
+                    row["text"],
+                    1.0,
+                    row["objective_id"],
+                )
+                for row in objective_chunks(conn, objective_id)
+            ]
+            topic = objective_id
+        else:
+            chunks = configured_hybrid_search(
+                conn,
+                topic,
+                limit=max(count, 8),
+                vector_backend=settings.vector_backend,
+                qdrant_url=settings.qdrant_url,
+                qdrant_collection=settings.qdrant_collection,
+                embedding_model=settings.embedding_model,
+            )
         questions = generate_quiz_questions(topic, chunks, count=count)
         cur = conn.execute("INSERT INTO quizzes(topic) VALUES (?)", (topic,))
         quiz_id = int(cur.lastrowid)
@@ -549,13 +688,12 @@ def objective_coverage() -> None:
         for domain in DOMAINS:
             typer.echo(f"\n{domain}")
             for objective in [item for item in blueprint if item.domain == domain]:
-                chunk_count = conn.execute("SELECT COUNT(*) FROM chunks WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
-                card_count = conn.execute("SELECT COUNT(*) FROM flashcards WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
-                question_count = conn.execute("SELECT COUNT(*) FROM quiz_questions WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
-                status = "uncovered" if chunk_count == 0 else "weak" if chunk_count < 2 else "covered"
+                counts = objective_coverage_counts(conn, objective.objective_id)
+                status = objective_coverage_status(counts)
                 typer.echo(
-                    f"- {objective.objective_id} {status}: chunks={chunk_count} "
-                    f"cards={card_count} questions={question_count} {objective.objective_text}"
+                    f"- {objective.objective_id} {status}: chunks={counts['chunks']} "
+                    f"trusted={counts['trusted_chunks']} tier1={counts['tier1_chunks']} "
+                    f"cards={counts['flashcards']} questions={counts['quiz_questions']} {objective.objective_text}"
                 )
 
 
@@ -565,10 +703,13 @@ def source_gaps() -> None:
     with _conn() as conn:
         typer.echo("Uncovered or weakly covered objectives")
         for objective in blueprint:
-            chunk_count = conn.execute("SELECT COUNT(*) FROM chunks WHERE objective_id = ?", (objective.objective_id,)).fetchone()[0]
-            if chunk_count < 2:
-                label = "uncovered" if chunk_count == 0 else "weak"
-                typer.echo(f"- {objective.objective_id} {label} [{objective.domain}]: {objective.objective_text}")
+            counts = objective_coverage_counts(conn, objective.objective_id)
+            status = objective_coverage_status(counts)
+            if status in {"Uncovered", "Weak"}:
+                typer.echo(
+                    f"- {objective.objective_id} {status} [{objective.domain}]: "
+                    f"chunks={counts['chunks']} trusted={counts['trusted_chunks']} {objective.objective_text}"
+                )
 
 
 @app.command("eval")

@@ -118,9 +118,9 @@ CertForge treats these domains as trusted Tier 1 source candidates:
 - `rfc-editor.org`
 - `ietf.org`
 
-Never ingest exam dumps, pirated books, leaked questions, or “actual exam questions.” CertForge rejects dump-like URLs and does not mark random blogs/forums as Tier 1.
+Never ingest exam dumps, pirated books, leaked questions, or "actual exam questions." CertForge rejects dump-like URLs and does not mark random blogs/forums as Tier 1.
 
-Collect official source candidates from the curated seed list:
+Collect official source candidates from the curated seed list for one domain:
 
 ```bash
 certforge collect-sources --cert ccna --domain "Network Access"
@@ -132,13 +132,34 @@ Windows PowerShell uses the same command:
 certforge collect-sources --cert ccna --domain "Network Access"
 ```
 
+Supported CCNA domains:
+
+```bash
+certforge collect-sources --cert ccna --domain "Network Fundamentals"
+certforge collect-sources --cert ccna --domain "Network Access"
+certforge collect-sources --cert ccna --domain "IP Connectivity"
+certforge collect-sources --cert ccna --domain "IP Services"
+certforge collect-sources --cert ccna --domain "Security Fundamentals"
+certforge collect-sources --cert ccna --domain "Automation and Programmability"
+```
+
+Build a full pending review queue across the CCNA blueprint:
+
+```bash
+certforge build-coverage-pack --cert ccna
+```
+
+`build-coverage-pack` iterates over the local CCNA blueprint, adds deduped Tier 1 candidates, and leaves everything as `pending_review`. It never auto-ingests unreviewed sources.
+
 Candidates are saved to `data/source_candidates/ccna_sources.jsonl` with `pending_review` status. Review them manually:
 
 ```bash
 certforge review-sources
 ```
 
-For scripted local testing:
+The review screen shows the URL, title, proposed domain, proposed objective ID, source domain, trust tier, reason, and any warning for broad or weak mappings. Approve only sources you actually want in the study corpus.
+
+For scripted local testing only, not real studying:
 
 ```bash
 certforge review-sources --approve-all
@@ -170,6 +191,15 @@ certforge source-gaps
 
 Coverage reports include chunks, flashcards, and quiz questions per objective.
 
+Coverage status means:
+
+- `Uncovered`: 0 chunks
+- `Weak`: 1-2 chunks, or more chunks without enough trusted evidence
+- `Covered`: 3+ chunks from trusted sources
+- `Strong`: 5+ chunks with at least one Tier 1 source
+
+Use `source-gaps` after every ingest pass to decide what to collect next.
+
 ## Ask Questions
 
 ```bash
@@ -190,6 +220,14 @@ certforge make-flashcards --topic "VLANs" --count 20
 
 Cards are generated only from retrieved chunks and stored in SQLite with source chunk IDs, source title, CCNA domain, difficulty, and confidence.
 
+Generate by objective after coverage reaches `Covered` or `Strong`:
+
+```bash
+certforge make-flashcards --objective-id "2.1" --count 20
+```
+
+If the objective has weak or no trusted coverage, CertForge refuses and tells you to ingest more trusted sources.
+
 ## Make Quizzes
 
 Linux/macOS and Windows PowerShell:
@@ -199,6 +237,12 @@ certforge make-quiz --topic "VLANs" --count 10
 ```
 
 The first quiz format is multiple choice. Questions are grounded in retrieved chunks and stored with choices, correct answer, explanation, source title, chunk IDs, CCNA domain, difficulty, and confidence.
+
+Generate a quiz by objective after coverage reaches `Covered` or `Strong`:
+
+```bash
+certforge make-quiz --objective-id "2.1" --count 10
+```
 
 ## Review And Practice
 

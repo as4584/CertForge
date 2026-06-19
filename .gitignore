@@ -5,6 +5,7 @@ __pycache__/
 
 data/*.sqlite3
 data/qdrant/
+data/source_candidates/*.jsonl
 
 .env
 .env.*
