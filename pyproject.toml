@@ -1,0 +1,35 @@
+[project]
+name = "certforge"
+version = "0.1.0"
+description = "Local-first AI study engine for grounded certification study."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "typer>=0.12",
+  "rich>=13.7",
+  "pydantic>=2.7",
+  "qdrant-client>=1.9",
+  "sentence-transformers>=3.0",
+  "PyMuPDF>=1.24",
+  "trafilatura>=1.9",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2",
+]
+
+[project.scripts]
+certforge = "certforge.app.cli:app"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+include = ["certforge*"]
+exclude = ["data*", "tests*"]
